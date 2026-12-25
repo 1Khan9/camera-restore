@@ -33,7 +33,7 @@ mkdir -p "$ROOT/build/pyinstaller"
   --noconfirm --clean --onefile --windowed \
   --name "Camera Restore Setup" \
   --icon "$ROOT/installer/AppIcon.icns" \
-  --osx-bundle-identifier com.1khan9.camera-restore \
+  --osx-bundle-identifier com.1khan9.camera-restore-setup \
   --paths "$ROOT/src" \
   --workpath "$ROOT/build/pyinstaller/work" \
   --specpath "$ROOT/build/pyinstaller" \

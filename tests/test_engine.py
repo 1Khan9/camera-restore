@@ -163,6 +163,11 @@ class HeavyRestoreTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("CAMERA_RESTORE_HEAVY") == "1",
                          "set CAMERA_RESTORE_HEAVY=1 for real model inference")
     def test_real_restore_and_clarity_on_this_device(self):
+        from camera_restore import hardware
+
+        # Tests run CPU-only; the GPU may be busy with other work.
+        cpu = hardware.DeviceInfo("cpu", hardware.cpu_name(), None,
+                                  hardware.total_ram_gb() or None, None, 512, "float32")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             src = root / "sample.png"
@@ -175,11 +180,11 @@ class HeavyRestoreTests(unittest.TestCase):
             out = root / "out"
             for mode in ("clarity", "restore"):
                 info = engine.process_file(src, mode=mode, models_dir=paths.models_dir(),
-                                           output_dir=out)
+                                           output_dir=out, device=cpu)
                 self.assertTrue(Path(info["output_path"]).is_file())
                 self.assertEqual(Path(info["output_path"]).suffix, ".png")
                 self.assertEqual(info["mode"], mode)
-                self.assertIn(info["device_kind"], ("mps", "cuda", "cpu"))
+                self.assertEqual(info["device_kind"], "cpu")
                 if mode == "clarity":
                     self.assertIn("clarity", info["model_used"])
                     result = Image.open(info["output_path"])

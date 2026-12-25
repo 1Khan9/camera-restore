@@ -78,6 +78,27 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("--tile", result.stderr)
 
+    @unittest.skipUnless(os.environ.get("CAMERA_RESTORE_HEAVY") == "1",
+                         "set CAMERA_RESTORE_HEAVY=1 for real model inference")
+    def test_real_cli_restore_cpu_only(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "cli sample.png"
+            Image.new("RGB", (80, 60), (60, 120, 180)).save(src)
+            out = root / "out"
+            result = run_cli([str(src), "--out", str(out), "--mode", "clarity",
+                              "--device", "cpu", "--tile", "512", "--json"])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["errors"], [])
+            info = payload["results"][0]
+            self.assertEqual(info["device_kind"], "cpu")
+            self.assertEqual(info["mode"], "clarity")
+            self.assertTrue(Path(info["output_path"]).is_file())
+            self.assertTrue(Path(info["output_path"]).name.startswith("cli sample_Clear"))
+
 
 class AppHelperTests(unittest.TestCase):
     def test_filter_photos_keeps_supported_unique_in_order(self):

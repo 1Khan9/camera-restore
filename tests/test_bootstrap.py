@@ -109,20 +109,15 @@ class ConfigAndSourceTests(unittest.TestCase):
         source = bootstrap.find_app_source()
         self.assertTrue((source / "pyproject.toml").is_file())
 
+    @unittest.skipIf(os.name == "nt", "uses a POSIX shell script as a fake binary")
     def test_ensure_uv_reuses_working_binary(self):
         with tempfile.TemporaryDirectory() as tmp:
             install = Path(tmp)
-            bin_path = bootstrap.uv_binary(install)
-            bin_path.parent.mkdir(parents=True)
-            script = bin_path if os.name != "nt" else bin_path.with_suffix(".cmd")
-            if os.name == "nt":
-                script.write_text("@echo uv 0.14.0\r\n", encoding="utf-8")
-                binary = bootstrap.uv_binary(install)
-                binary = script
-            else:
-                binary.write_text("#!/bin/sh\necho 'uv 0.14.0'\n", encoding="utf-8")
-                binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
-            self.assertEqual(bootstrap.ensure_uv(install), binary) if os.name != "nt" else None
+            binary = bootstrap.uv_binary(install)
+            binary.parent.mkdir(parents=True)
+            binary.write_text("#!/bin/sh\necho 'uv 0.14.0'\n", encoding="utf-8")
+            binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+            self.assertEqual(bootstrap.ensure_uv(install), binary)
 
 
 if __name__ == "__main__":

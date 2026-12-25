@@ -126,7 +126,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
 After a real setup, run the heavy end-to-end tests (deep model hash check +
-real MPS/CUDA/CPU restore and clarity inference):
+real CPU restore and clarity inference — CPU-only so a busy GPU is never touched):
 
 ```bash
 CAMERA_RESTORE_HEAVY=1 PYTHONPATH=src python -m unittest tests.test_engine -v

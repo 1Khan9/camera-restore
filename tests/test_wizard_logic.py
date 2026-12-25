@@ -32,7 +32,9 @@ class FolderValidationTests(unittest.TestCase):
             self.assertIsNone(path)
             self.assertIn("not usable", error)
 
-    @unittest.skipIf(os.geteuid() == 0 if hasattr(os, "geteuid") else False, "root ignores permissions")
+    @unittest.skipIf(os.name == "nt" or
+                     (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "read-only directory bits are not enforced the same way on Windows/root")
     def test_readonly_folder_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "locked"
