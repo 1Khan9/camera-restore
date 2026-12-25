@@ -1,6 +1,8 @@
 * text=auto
 *.sh text eol=lf
-src/camera_restore/assets/** -text
-installer/AppIcon.icns -text
-installer/AppIcon.ico -text
-installer/icon.png -text
+*.json text eol=lf
+*.safetensors binary
+*.onnx binary
+*.png binary
+*.ico binary
+*.icns binary
