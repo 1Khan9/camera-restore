@@ -7,11 +7,19 @@ import http.client
 import logging
 import os
 import random
+import ssl
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Sequence
 from pathlib import Path
+
+try:  # a bundled CA file keeps HTTPS working inside frozen installers
+    import certifi
+
+    SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
+except (ImportError, OSError, ssl.SSLError):
+    SSL_CONTEXT = None
 
 LOGGER = logging.getLogger("camera_restore.net")
 USER_AGENT = "CameraRestore/1.0 (+https://github.com/1Khan9/camera-restore)"
@@ -68,7 +76,10 @@ def _download_once(url: str, part: Path, total_hint: int | None, progress: Progr
         headers["Range"] = f"bytes={existing}-"
     request = urllib.request.Request(url, headers=headers)
     last_report = 0.0
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    open_kwargs = {"timeout": timeout}
+    if SSL_CONTEXT is not None and url.lower().startswith("https://"):
+        open_kwargs["context"] = SSL_CONTEXT
+    with urllib.request.urlopen(request, **open_kwargs) as response:
         status = getattr(response, "status", 200)
         if existing > 0 and status == 206:
             mode = "ab"

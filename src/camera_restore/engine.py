@@ -32,7 +32,7 @@ FACE_SCORE = 0.75
 JPEG_QUALITY = 95
 PNG_COMPRESS_LEVEL = 3
 MAX_COPIES = 99
-OOM_TILES = (768, 512, 384, 256, 192)
+OOM_TILES = (768, 512, 384, 256, 192, 128)
 
 ProgressFn = Callable[[int, str], None]
 
@@ -191,8 +191,11 @@ def _load_models(models_dir: Path, dev, dtype, torch):
     unet = UNet2DConditionModel.from_pretrained(
         str(unet_path), torch_dtype=dtype, local_files_only=True
     ).to(dev).eval()
+    # Metal's fp16 VAE decode can overflow to NaNs on some photos; float32 VAE is
+    # small (~330 MB) and reliable on MPS while the UNet stays fast in fp16.
+    vae_dtype = torch.float32 if dtype == torch.float16 and str(dev).startswith("mps") else dtype
     vae = AutoencoderKL.from_pretrained(
-        str(vae_path), variant="fp16", torch_dtype=dtype, local_files_only=True
+        str(vae_path), variant="fp16", torch_dtype=vae_dtype, local_files_only=True
     ).to(dev).eval()
     embed_path = models_dir / "empty_prompt_embed.safetensors"
     if not embed_path.is_file():
@@ -212,6 +215,7 @@ def _run_tile_pass(work, ref, img: Image.Image, models_dir: Path, device: hardwa
     dev = torch.device(device.torch_device())
     dtype = hardware.torch_dtype(torch, device.dtype_name)
     sf = vae.config.scaling_factor
+    vae_dtype = vae.dtype
     t = torch.tensor([1], device=dev)
     stride_y = tile_h * 2 // 3 // 8 * 8
     stride_x = tile_w * 2 // 3 // 8 * 8
@@ -228,10 +232,10 @@ def _run_tile_pass(work, ref, img: Image.Image, models_dir: Path, device: hardwa
     with torch.inference_mode():
         for y in ys:
             for x in xs:
-                z = vae.encode((work[:, :, y:y + tile_h, x:x + tile_w] * 2 - 1).to(dev, dtype))
-                z = z.latent_dist.mode() * sf
+                z = vae.encode((work[:, :, y:y + tile_h, x:x + tile_w] * 2 - 1).to(dev, vae_dtype))
+                z = (z.latent_dist.mode() * sf).to(dev, dtype)
                 z = z - unet(z, t, encoder_hidden_states=emb).sample
-                rgb = (vae.decode(z / sf).sample.clamp(-1, 1).float().cpu() + 1) / 2
+                rgb = (vae.decode((z / sf).to(dev, vae_dtype)).sample.clamp(-1, 1).float().cpu() + 1) / 2
                 if not torch.isfinite(rgb).all():
                     raise RestoreError("The model returned invalid pixels on this device.")
                 acc[:, :, y:y + tile_h, x:x + tile_w] += rgb * weight
@@ -337,23 +341,21 @@ def process_image(img: Image.Image, mode: str, models_dir: Path | None = None,
     return out, info
 
 
-def _output_candidates(source: Path, mode: str) -> list[Path]:
-    ext = ".png" if source.suffix.lower() == ".png" else ".jpg"
-    tag = "Clear" if mode == "clarity" else "Enhanced"
-    stem = source.stem or "photo"
-    return [source.with_name(f"{stem}_{tag}{ext}")] + [
-        source.with_name(f"{stem}_{tag}_{index}{ext}") for index in range(2, MAX_COPIES + 1)
-    ]
-
-
-def choose_output_path(source: Path, mode: str, output_path: Path | str | None = None) -> Path:
-    """Pick a non-overwriting copy name beside the source unless output_path is given."""
+def choose_output_path(source: Path, mode: str, output_path: Path | str | None = None,
+                       output_dir: Path | str | None = None) -> Path:
+    """Pick a non-overwriting copy name in output_dir (or beside the source)."""
     if output_path is not None:
         return Path(output_path)
-    for candidate in _output_candidates(source, mode):
+    folder = Path(output_dir) if output_dir is not None else Path(source).parent
+    stem = Path(source).stem or "photo"
+    ext = ".png" if Path(source).suffix.lower() == ".png" else ".jpg"
+    tag = "Clear" if mode == "clarity" else "Enhanced"
+    for candidate in [folder / f"{stem}_{tag}{ext}"] + [
+        folder / f"{stem}_{tag}_{index}{ext}" for index in range(2, MAX_COPIES + 1)
+    ]:
         if not candidate.exists():
             return candidate
-    raise RestoreError("Could not find a free output name beside this photo.")
+    raise RestoreError("Could not find a free output name in the output folder.")
 
 
 def prepare_image(data_or_image) -> tuple[Image.Image, Image.Image | None, bytes | None]:
@@ -413,6 +415,7 @@ def save_photo(out_img: Image.Image, path: Path, format_ext: str,
 
 def process_file(input_path: Path | str, mode: str = "restore",
                  models_dir: Path | None = None, output_path: Path | str | None = None,
+                 output_dir: Path | str | None = None,
                  device_preference: str = "auto",
                  progress: ProgressFn | None = None,
                  tile_override: int | None = None,
@@ -428,13 +431,11 @@ def process_file(input_path: Path | str, mode: str = "restore",
         device = hardware.select_device(preference=device_preference)
     if mode not in ("restore", "clarity"):
         raise RestoreError(f"Unknown mode: {mode}")
-    out_path = choose_output_path(source, mode, output_path)
+    out_path = choose_output_path(source, mode, output_path, output_dir)
     out_img, info = process_image(rgb, mode, models_dir, device, progress=say,
                                   tile_override=tile_override)
     say(95, "Saving")
     fmt = ".png" if out_path.suffix.lower() == ".png" else ".jpg"
-    if output_path is not None and out_path.suffix.lower() == ".png":
-        fmt = ".png"
     save_photo(out_img, out_path, fmt, alpha=alpha if fmt == ".png" else None, icc=icc)
     info.update({
         "output_path": str(out_path),

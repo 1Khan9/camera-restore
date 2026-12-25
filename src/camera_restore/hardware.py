@@ -5,14 +5,16 @@ from __future__ import annotations
 import ctypes
 import os
 import platform
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 MIB = 1024 ** 3
+CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CUDA_TILE_TABLE = ((5.3, 768), (4.2, 512), (3.2, 384), (2.4, 256), (1.9, 192))
-MPS_TILE_TABLE = ((5.3, 768), (4.2, 512), (3.2, 384), (2.4, 256), (1.9, 192))
+MPS_TILE_TABLE = ((5.3, 512), (3.2, 384), (2.4, 256), (1.9, 192))
 CPU_TILE = 384
 MIN_CUDA_FREE_GB = 1.4
 
@@ -121,6 +123,104 @@ def _tile_for(free_gb: float, table: tuple[tuple[float, int], ...]) -> int:
     return 128
 
 
+def _hidden_run(args: list[str], timeout: float = 8.0) -> subprocess.CompletedProcess | None:
+    """Run a small probe command without showing a console window on Windows."""
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout,
+                              creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _nvidia_smi_names() -> list[str]:
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        candidate = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe"
+        if os.name == "nt" and candidate.is_file():
+            exe = str(candidate)
+    if not exe:
+        return []
+    result = _hidden_run([exe, "--query-gpu=name", "--format=csv,noheader"], timeout=6)
+    if result is None or result.returncode != 0:
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def gpu_names() -> list[str]:
+    """Return graphics adapter names using lightweight OS probes (no torch needed)."""
+    if sys.platform == "darwin":
+        chip = cpu_name()
+        if platform.machine() in ("arm64", "aarch64") and chip:
+            return [f"{chip} GPU"]
+        return []
+    if os.name == "nt":
+        names: list[str] = []
+        ps = shutil.which("powershell") or shutil.which("powershell.exe") or "powershell.exe"
+        result = _hidden_run([
+            ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
+            "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
+        ], timeout=10)
+        if result is not None and result.returncode == 0:
+            names.extend(line.strip() for line in result.stdout.splitlines() if line.strip())
+        for name in _nvidia_smi_names():
+            if not any(name.lower() in existing.lower() or existing.lower() in name.lower()
+                       for existing in names):
+                names.append(name)
+        return names
+    return _nvidia_smi_names()
+
+
+def has_nvidia_gpu() -> bool:
+    """True when an NVIDIA adapter is present (CAMERA_RESTORE_CUDA=0/1 overrides)."""
+    override = os.environ.get("CAMERA_RESTORE_CUDA")
+    if override in ("0", "false", "no"):
+        return False
+    if override in ("1", "true", "yes"):
+        return True
+    return any("nvidia" in name.lower() for name in gpu_names())
+
+
+def disk_free_gb(path: Path | str) -> float:
+    """Return free disk space in GiB at path (walking up to the nearest existing parent)."""
+    target = Path(path).expanduser().absolute()
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    try:
+        return shutil.disk_usage(target).free / MIB
+    except OSError:
+        return 0.0
+
+
+def system_summary() -> dict:
+    """Return a plain description of this computer for the setup wizard."""
+    plat = sys.platform
+    label = "macOS" if plat == "darwin" else ("Windows" if os.name == "nt" else "Linux")
+    apple_silicon = plat == "darwin" and platform.machine() in ("arm64", "aarch64")
+    gpus = gpu_names()
+    nvidia = has_nvidia_gpu() or any("nvidia" in g.lower() for g in gpus)
+    if apple_silicon:
+        backend = "Apple GPU (Metal / MPS)"
+    elif nvidia:
+        backend = f"{gpus[0] if gpus else 'NVIDIA GPU'} (CUDA)"
+    elif label == "macOS":
+        backend = "CPU"
+    else:
+        backend = "CPU (no supported NVIDIA GPU detected)"
+    return {
+        "platform": label,
+        "machine": platform.machine(),
+        "cpu": cpu_name(),
+        "ram_gb": round(total_ram_gb(), 1),
+        "gpus": gpus,
+        "has_nvidia": nvidia,
+        "apple_silicon": apple_silicon,
+        "backend": backend,
+        "download_estimate_gb": default_download_estimate_gb(label.lower(), nvidia),
+        "torch_index": (os.environ.get("CAMERA_RESTORE_TORCH_INDEX")
+                        or ("https://download.pytorch.org/whl/cu124" if nvidia and os.name == "nt" else "")),
+    }
+
+
 def _cuda_devices(torch) -> list[DeviceInfo]:
     devices: list[DeviceInfo] = []
     try:
@@ -224,8 +324,15 @@ def python_minor_version() -> str:
     return f"{sys.version_info.major}.{sys.version_info.minor}"
 
 
-def default_download_estimate_gb(platform_name: str | None = None) -> float:
+def default_download_estimate_gb(platform_name: str | None = None,
+                                 has_nvidia: bool | None = False) -> float:
     """Rough download size for the Python packages and models."""
-    name = platform_name or ("macos" if sys.platform == "darwin" else "windows")
-    packages = 0.8 if name == "macos" else 2.8
+    name = platform_name or ("macos" if sys.platform == "darwin" else
+                             ("windows" if os.name == "nt" else "linux"))
+    if name == "macos":
+        packages = 0.9
+    elif name == "windows" and has_nvidia:
+        packages = 3.1
+    else:
+        packages = 0.5
     return round(packages + 1.8, 1)

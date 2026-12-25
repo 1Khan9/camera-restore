@@ -19,6 +19,7 @@ dependencies = [
     "Pillow>=13.0.0,<14",
     "opencv-python-headless>=4.10,<5",
     "pillow-heif>=0.20,<2",
+    "certifi>=2024.2.2",
 ]
 
 [project.optional-dependencies]
